@@ -1,86 +1,54 @@
 (() => {
-  const SB_URL = 'https://sgivjkhxgknaexlizkro.supabase.co';
-  const SB_KEY = 'sb_publishable_BAzeMusqOEC6XiHa4BCFSw__iJkHYHB';
-  const paymentSB = window.supabase.createClient(SB_URL, SB_KEY);
-
-  function injectPaymentActions() {
-    const title = document.querySelector('#pageTitle');
-    const content = document.querySelector('#content');
-    if (!title || !content || title.textContent.trim() !== 'Payments') return;
-
-    const table = content.querySelector('table');
-    if (!table) return;
-
-    const headers = table.querySelectorAll('tr:first-child th');
-    if (headers.length && headers[headers.length - 1].textContent.trim() !== 'Actions') {
-      headers[headers.length - 1].textContent = 'Actions';
-    }
-
-    table.querySelectorAll('tr').forEach(row => {
-      if (row.dataset.paymentActions === '1') return;
-      const recordBtn = row.querySelector('button[onclick^="recordPayment("]');
-      if (!recordBtn) return;
-
-      const match = recordBtn.getAttribute('onclick').match(/recordPayment\('([^']+)'\)/);
-      if (!match) return;
-      const id = match[1];
-
-      const editBtn = document.createElement('button');
-      editBtn.className = 'btn alt small';
-      editBtn.textContent = 'Edit';
-      editBtn.onclick = () => window.editPayment(id);
-
-      const deleteBtn = document.createElement('button');
-      deleteBtn.className = 'btn small danger';
-      deleteBtn.textContent = 'Delete';
-      deleteBtn.onclick = () => window.deletePayment(id);
-
-      recordBtn.insertAdjacentText('afterend', ' ');
-      recordBtn.insertAdjacentElement('afterend', editBtn);
-      editBtn.insertAdjacentText('afterend', ' ');
-      editBtn.insertAdjacentElement('afterend', deleteBtn);
-      row.dataset.paymentActions = '1';
-    });
+  const cents = value => Math.round(Number(value) * 100);
+  const methods = ['Mobile Money', 'Cash', 'Bank Transfer', 'Card'];
+  const status = (paid, due) => paid <= 0 ? 'unpaid' : paid >= due ? 'paid' : 'part-paid';
+  async function getBooking(id) {
+    const {data, error} = await sb.from('bookings').select('*').eq('id', id).single();
+    if (error || !data) { alert(error?.message || 'Booking not found.'); return null; }
+    return data;
   }
-
-  window.editPayment = async id => {
-    const { data: booking, error } = await paymentSB.from('bookings').select('*').eq('id', id).single();
-    if (error || !booking) return alert(error?.message || 'Payment not found.');
-
-    const currentMethod = booking.payment_method || 'Mobile Money';
-    modal(`<h2>Edit payment</h2><p class="sub">${esc(booking.customer_name)} · Amount due ${money(booking.amount_due)}</p><form id="epf"><div class="field"><label>Total amount paid</label><input id="epp" type="number" min="0" max="${booking.amount_due}" step="0.01" value="${+booking.amount_paid || 0}" required></div><div class="field"><label>Method</label><select id="epm"><option ${currentMethod==='Mobile Money'?'selected':''}>Mobile Money</option><option ${currentMethod==='Cash'?'selected':''}>Cash</option><option ${currentMethod==='Bank Transfer'?'selected':''}>Bank Transfer</option><option ${currentMethod==='Card'?'selected':''}>Card</option></select></div><button class="btn">Save changes</button></form>`, () => {
-      document.querySelector('#epf').onsubmit = async e => {
-        e.preventDefault();
-        const paid = +document.querySelector('#epp').value;
-        const due = +booking.amount_due;
-        const result = await paymentSB.from('bookings').update({
-          amount_paid: paid,
-          payment_method: document.querySelector('#epm').value,
-          payment_status: paid <= 0 ? 'unpaid' : paid >= due ? 'paid' : 'part-paid'
-        }).eq('id', id);
-        if (result.error) return alert(result.error.message);
-        closeM();
-        await load();
+  async function savePayment(booking, paid, method) {
+    const due = cents(booking.amount_due);
+    const {data, error} = await sb.from('bookings').update({
+      amount_paid: paid / 100, payment_method: method, payment_status: status(paid, due)
+    }).eq('id', booking.id).eq('amount_paid', booking.amount_paid).eq('amount_due', booking.amount_due).select('id').maybeSingle();
+    if (error) { alert(error.message); return false; }
+    if (!data) { alert('The payment could not be updated. It may have changed elsewhere. Reopen the booking and try again.'); return false; }
+    return true;
+  }
+  async function openPayment(id, add) {
+    const booking = await getBooking(id);
+    if (!booking) return;
+    const paid = cents(booking.amount_paid), due = cents(booking.amount_due);
+    const remaining = Math.max(0, due - paid);
+    if (add && !remaining) return alert('This booking is fully paid. Use Edit payment to correct the total.');
+    const method = booking.payment_method || 'Mobile Money';
+    modal(`<h2>${add?'Add payment':'Edit payment'}</h2><p class="sub">${esc(booking.customer_name)}</p><div class="payment-summary"><div>Amount due <b>${money(due/100)}</b></div><div>Already paid <b>${money(paid/100)}</b></div><div>Outstanding <b>${money(remaining/100)}</b></div></div><form id="paymentForm"><div class="field"><label for="paymentAmount">${add?'Additional payment amount':'Corrected total amount paid'}</label><input id="paymentAmount" type="number" inputmode="decimal" min="${add?'0.01':'0'}" max="${(add?remaining:due)/100}" step="0.01" value="${add?'':paid/100}" placeholder="${add?'Amount received':''}" required></div><div class="field"><label for="paymentMethod">Payment method</label><select id="paymentMethod">${methods.map(m=>`<option ${m===method?'selected':''}>${m}</option>`).join('')}</select></div><div class="payment-summary" aria-live="polite"><div>New total paid <b id="newPaymentTotal">${money(paid/100)}</b></div><div>New balance <b id="newPaymentBalance">${money(remaining/100)}</b></div></div><button class="btn" id="savePaymentBtn">${add?'Record payment':'Save changes'}</button></form>`, () => {
+      const amount = $('#paymentAmount'), submit = $('#savePaymentBtn');
+      const total = () => (add?paid:0) + cents(amount.value);
+      amount.oninput = () => {
+        const next = total();
+        $('#newPaymentTotal').textContent = money(next/100);
+        $('#newPaymentBalance').textContent = money(Math.max(0,due-next)/100);
+      };
+      $('#paymentForm').onsubmit = async event => {
+        event.preventDefault();
+        const next = total();
+        if (submit.disabled || !amount.checkValidity() || !Number.isFinite(next) || next < 0 || next > due || (add && next <= paid)) return;
+        submit.disabled = true;
+        try {
+          if (await savePayment(booking, next, $('#paymentMethod').value)) { closeM(); await load(); }
+        } catch (error) { alert(error.message || 'Unable to save payment.'); }
+        finally { submit.disabled = false; }
       };
     });
-  };
-
+  }
+  window.recordPayment = id => openPayment(id, true);
+  window.editPayment = id => openPayment(id, false);
   window.deletePayment = async id => {
-    const { data: booking, error } = await paymentSB.from('bookings').select('customer_name,amount_paid').eq('id', id).single();
-    if (error || !booking) return alert(error?.message || 'Payment not found.');
-    if (+booking.amount_paid <= 0) return alert('There is no recorded payment to delete.');
-    if (!confirm(`Delete the recorded payment of ${money(booking.amount_paid)} for ${booking.customer_name}? This will reset the payment to unpaid.`)) return;
-
-    const result = await paymentSB.from('bookings').update({
-      amount_paid: 0,
-      payment_method: null,
-      payment_status: 'unpaid'
-    }).eq('id', id);
-    if (result.error) return alert(result.error.message);
-    await load();
+    const booking = await getBooking(id);
+    if (!booking || +booking.amount_paid <= 0) return;
+    if (!confirm(`Reset the recorded payment of ${money(booking.amount_paid)} for ${booking.customer_name} to zero? This does not delete the booking.`)) return;
+    if (await savePayment(booking, 0, null)) await load();
   };
-
-  const observer = new MutationObserver(injectPaymentActions);
-  observer.observe(document.body, { childList: true, subtree: true });
-  setTimeout(injectPaymentActions, 500);
 })();
