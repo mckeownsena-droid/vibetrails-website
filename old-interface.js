@@ -109,13 +109,27 @@
     });
   };
 
+  const deletingBookings = new Set();
   window.deleteBooking = async id => {
+    if (profile?.role !== 'owner') return alert('Only the owner can permanently delete bookings.');
+    if (deletingBookings.has(id)) return;
     const booking = bookings.find(item => item.id === id);
-    if (!booking) return;
-    if (!confirm(`Delete ${booking.customer_name}'s booking? This cannot be undone.`)) return;
-    const result = await sb.from('bookings').delete().eq('id', id);
-    if (result.error) return alert(result.error.message);
-    await load();
+    if (!booking) return alert('Booking not found. Refresh the page.');
+    const reference = booking.booking_reference ? ` (${booking.booking_reference})` : '';
+    if (!confirm(`Permanently delete ${booking.customer_name}${reference}? This removes the booking, ${money(booking.amount_paid)} recorded payments, and all payment history. It cannot be undone.`)) return;
+    deletingBookings.add(id);
+    try {
+      let request = sb.from('bookings').delete().eq('id', id);
+      if (booking.payment_revision != null) request = request.eq('payment_revision', booking.payment_revision);
+      const result = await request.select('id').maybeSingle();
+      if (result.error) return alert(result.error.message);
+      if (!result.data) { alert('Booking was not deleted. It may have changed, or you may not have permission. Please try again.'); await load(); return; }
+      await load();
+    } catch (error) {
+      alert(error.message || 'Could not delete booking.');
+    } finally {
+      deletingBookings.delete(id);
+    }
   };
 
   const modalStyle = document.createElement('style');
